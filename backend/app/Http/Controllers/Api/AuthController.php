@@ -8,7 +8,9 @@ use App\Http\Requests\Auth\RegisterRequest;
 use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Validation\Rules\Password;
 use Illuminate\Validation\ValidationException;
 
 class AuthController extends Controller
@@ -92,6 +94,63 @@ class AuthController extends Controller
         return response()->json([
             'message' => 'A szállítási adatok sikeresen mentve.',
             'data' => $this->userData($user),
+        ]);
+    }
+
+    public function changePassword(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'current_password' => ['required', 'string'],
+            'password' => [
+                'required',
+                'string',
+                'confirmed',
+                'different:current_password',
+                Password::min(8)->letters()->numbers(),
+                function (string $attribute, mixed $value, \Closure $fail): void {
+                    if (is_string($value) && strlen($value) > 72) {
+                        $fail('Az új jelszó túl hosszú.');
+                    }
+                },
+            ],
+        ], [
+            'current_password.required' => 'Add meg a jelenlegi jelszavadat.',
+            'password.required' => 'Add meg az új jelszavadat.',
+            'password.confirmed' => 'A két új jelszó nem egyezik.',
+            'password.different' => 'Az új jelszó nem egyezhet meg a jelenlegi jelszóval.',
+            'password.min' => 'Az új jelszónak legalább 8 karakterből kell állnia.',
+            'password.letters' => 'Az új jelszónak betűt is kell tartalmaznia.',
+            'password.numbers' => 'Az új jelszónak számot is kell tartalmaznia.',
+        ]);
+
+        $user = $request->user();
+        $currentTokenId = $user->currentAccessToken()->id ?? null;
+
+        DB::transaction(function () use ($user, $validated, $currentTokenId): void {
+            $lockedUser = User::query()
+                ->lockForUpdate()
+                ->findOrFail($user->id);
+
+            if (! Hash::check($validated['current_password'], $lockedUser->password)) {
+                throw ValidationException::withMessages([
+                    'current_password' => ['A jelenlegi jelszó nem megfelelő.'],
+                ]);
+            }
+
+            $lockedUser->password = Hash::make($validated['password']);
+            $lockedUser->save();
+
+            $tokens = $lockedUser->tokens();
+
+            if ($currentTokenId !== null) {
+                $tokens->where('id', '!=', $currentTokenId);
+            }
+
+            $tokens->delete();
+        });
+
+        return response()->json([
+            'message' => 'A jelszavadat sikeresen módosítottuk.',
         ]);
     }
 
